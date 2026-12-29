@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import subprocess
 import sys
+import traceback
 from datetime import date
 
 from analyze import is_high_fit
@@ -25,7 +26,7 @@ from email_template import ReportSummary, build_html, build_subject
 from fetch_detail import is_expired_on
 from pcc_utils import today_taipei
 from search import find_high_relevance_tenders
-from send_email import send_html_email
+from send_email import send_failure_alert, send_html_email
 
 
 def sync_search_results(today: date, use_openai: bool = False) -> tuple[int, int]:
@@ -229,15 +230,32 @@ def main() -> int:
     for item in summary.new_items:
         print(f"  notify: {item.tender_id} {item.title[:40]}")
 
+    email_ok = True
     if args.skip_email:
         print("Skipped sending email.")
     elif not summary.new_items:
         print("Skipped sending email: no high-fit tenders that were never emailed.")
     else:
-        send_html_email(subject, html, dry_run=args.dry_run)
-        if not args.dry_run:
-            mark_notified([item.tender_id for item in summary.new_items])
-            print(f"Marked {len(summary.new_items)} tender(s) as emailed.")
+        try:
+            send_html_email(subject, html, dry_run=args.dry_run)
+            if not args.dry_run:
+                mark_notified([item.tender_id for item in summary.new_items])
+                print(f"Marked {len(summary.new_items)} tender(s) as emailed.")
+        except Exception as exc:
+            email_ok = False
+            print(f"Email send failed: {type(exc).__name__}: {exc}")
+            try:
+                send_failure_alert(
+                    exc,
+                    report_date=today,
+                    tenders=[(item.tender_id, item.title) for item in summary.new_items],
+                    traceback_text=traceback.format_exc(),
+                    dry_run=args.dry_run,
+                )
+            except Exception as alert_exc:
+                print(
+                    f"Failure alert also failed: {type(alert_exc).__name__}: {alert_exc}"
+                )
 
     if args.commit_db:
         try:
@@ -246,7 +264,7 @@ def main() -> int:
             print(exc)
             return 1
 
-    return 0
+    return 0 if email_ok else 1
 
 
 if __name__ == "__main__":

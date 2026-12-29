@@ -1,8 +1,10 @@
+import html
 import json
 import smtplib
 import socket
 import ssl
 import urllib.request
+from datetime import date
 from email.mime.multipart import MIMEMultipart
 from email.mime.text import MIMEText
 
@@ -77,9 +79,14 @@ def _open_smtp(host: str, port: int) -> smtplib.SMTP:
     return server
 
 
-def send_html_email(subject: str, html_body: str, dry_run: bool = False) -> None:
+def send_html_email(
+    subject: str,
+    html_body: str,
+    dry_run: bool = False,
+    log_label: str = "Email",
+) -> None:
     if dry_run:
-        print("=== DRY RUN: Email not sent ===")
+        print(f"=== DRY RUN: {log_label} not sent ===")
         print(f"To: {MAIL_TO}")
         print(f"Subject: {subject}")
         preview = html_body[:800].encode("utf-8", errors="replace").decode("utf-8")
@@ -99,4 +106,45 @@ def send_html_email(subject: str, html_body: str, dry_run: bool = False) -> None
         server.login(SMTP_USER, SMTP_PASS)
         server.sendmail(SMTP_USER, [MAIL_TO], message.as_string())
 
-    print(f"Email sent to {MAIL_TO}")
+    print(f"{log_label} sent to {MAIL_TO}")
+
+
+def send_failure_alert(
+    error: BaseException,
+    *,
+    report_date: date,
+    tenders: list[tuple[str, str]],
+    traceback_text: str = "",
+    dry_run: bool = False,
+) -> None:
+    """寄出「標案通知失敗」提醒；不標記 notified_at。SMTP 全斷時此函式也會失敗。"""
+    date_text = report_date.strftime("%Y/%m/%d")
+    subject = f"[雜波標案] 寄信失敗提醒 {date_text}"
+    err_text = f"{type(error).__name__}: {error}"
+    tb = (traceback_text or "").strip()
+    if len(tb) > 2500:
+        tb = tb[:2500] + "\n…"
+    items = "".join(
+        f"<li><code>{html.escape(tender_id)}</code> {html.escape(title)}</li>"
+        for tender_id, title in tenders
+    ) or "<li>（無）</li>"
+    tb_html = (
+        f'<pre style="white-space:pre-wrap;font-size:12px;color:#6b7280;">{html.escape(tb)}</pre>'
+        if tb
+        else ""
+    )
+    body = f"""
+    <!DOCTYPE html>
+    <html lang="zh-Hant">
+    <head><meta charset="UTF-8"></head>
+    <body style="font-family:'Segoe UI',Arial,sans-serif;color:#111827;max-width:760px;margin:0 auto;padding:24px;">
+      <h1 style="font-size:20px;">⚠️ 標案通知信寄出失敗</h1>
+      <p>今日高契合通知未能寄出，<strong>尚未標記已通知</strong>，下次排程會再試。</p>
+      <p><strong>錯誤：</strong> {html.escape(err_text)}</p>
+      <p>原定通知：</p>
+      <ul>{items}</ul>
+      {tb_html}
+    </body>
+    </html>
+    """
+    send_html_email(subject, body, dry_run=dry_run, log_label="Failure alert")
